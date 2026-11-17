@@ -1,0 +1,20 @@
+# Local planning docs (not pushed)
+SPEC.md
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+
+# Experiment outputs
+results/
+*.csv
+*.png
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
