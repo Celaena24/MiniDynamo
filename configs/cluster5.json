@@ -1,0 +1,16 @@
+{
+  "nodes": [
+    {"id": "n1", "host": "127.0.0.1", "port": 7001},
+    {"id": "n2", "host": "127.0.0.1", "port": 7002},
+    {"id": "n3", "host": "127.0.0.1", "port": 7003},
+    {"id": "n4", "host": "127.0.0.1", "port": 7004},
+    {"id": "n5", "host": "127.0.0.1", "port": 7005}
+  ],
+  "N": 3,
+  "R": 2,
+  "W": 2,
+  "vnodes": 64,
+  "connect_timeout_ms": 200,
+  "rpc_timeout_ms": 500,
+  "request_timeout_ms": 1000
+}
