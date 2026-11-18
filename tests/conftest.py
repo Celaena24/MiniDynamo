@@ -28,8 +28,12 @@ def make_config(n: int = 3, **overrides) -> ClusterConfig:
 
 @pytest.fixture
 async def nodes():
-    """Three in-process nodes, started and stopped around the test."""
-    cfg = make_config(3)
+    """Three in-process nodes, started and stopped around the test.
+
+    N=R=W=3, so every node replicates every key and each request waits for all
+    replicas, which keeps these tests deterministic.
+    """
+    cfg = make_config(3, N=3, R=3, W=3)
     ns = {nid: Node(nid, cfg) for nid in cfg.node_ids}
     for n in ns.values():
         await n.start()

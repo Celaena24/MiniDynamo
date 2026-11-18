@@ -1,9 +1,13 @@
 """A MiniDynamo node: an asyncio TCP server with in-memory storage.
 
 Every node can act as a coordinator (client-facing GET/PUT) and as a replica
-(internal REPLICA_GET/REPLICA_PUT). In milestone 1 the coordinator path serves
-from local storage; milestone 2 adds ring lookup and quorum replication on top
-of ``rpc()``.
+(internal REPLICA_GET/REPLICA_PUT).
+
+Coordinator path: look up the key's preference list (N distinct nodes) on the
+consistent hash ring, send the replica request to all N in parallel, and reply
+once W write acks / R read responses arrive. Replicas that have not answered
+yet keep going in the background, so a successful write still reaches all
+live replicas. A failed write (fewer than W acks) is not rolled back.
 
 Run one node:
     python -m minidynamo.node --id n1 --config configs/cluster5.json
@@ -14,13 +18,15 @@ from __future__ import annotations
 import argparse
 import asyncio
 import itertools
+import json
 import logging
 import signal
 from collections import defaultdict
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Iterable
 
 from . import protocol as P
 from .config import ClusterConfig
+from .ring import Ring
 from .storage import Storage, Versioned
 
 log = logging.getLogger("minidynamo.node")
@@ -40,12 +46,31 @@ def _require_str(msg: P.Message, field: str) -> str:
     return v
 
 
+def _merge_versions(replies: Iterable[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """Combine versions returned by several replicas, dropping exact duplicates.
+
+    Without vector clocks we cannot tell whether one version supersedes another,
+    so all distinct versions are returned. Vector clocks will prune dominated
+    versions here and leave only true siblings.
+    """
+    seen: set[str] = set()
+    merged: list[dict[str, Any]] = []
+    for values in replies:
+        for v in values:
+            ident = json.dumps(v["version"], sort_keys=True)
+            if ident not in seen:
+                seen.add(ident)
+                merged.append(v)
+    return merged
+
+
 class Node:
     def __init__(self, node_id: str, config: ClusterConfig, storage: Storage | None = None) -> None:
         self.info = config.node(node_id)
         self.node_id = node_id
         self.config = config
         self.storage = storage or Storage()
+        self.ring = Ring(config.node_ids, config.vnodes)
 
         # Failure-injection hooks (driven by the controller later). Both are
         # applied to *outgoing* RPCs from this node.
@@ -57,6 +82,8 @@ class Node:
         self._server: asyncio.Server | None = None
         self._client_writers: set[asyncio.StreamWriter] = set()
         self._pool: dict[str, list[Connection]] = defaultdict(list)
+        # Replica requests still running after the coordinator already replied.
+        self._background: set[asyncio.Task[Any]] = set()
         self._rpc_ids = itertools.count(1)
         self._version_counter = itertools.count(1)
         self._handlers: dict[str, Handler] = {
@@ -76,6 +103,8 @@ class Node:
     async def stop(self) -> None:
         if self._server is not None:
             self._server.close()
+        for t in list(self._background):
+            t.cancel()
         for w in list(self._client_writers):
             w.close()
         for conns in self._pool.values():
@@ -129,24 +158,30 @@ class Node:
         return P.ok_response(msg.get("id"), node=self.node_id)
 
     async def _handle_get(self, msg: P.Message) -> P.Message:
-        # Milestone 1: serve from local storage. Milestone 2 replaces this with
-        # a quorum read across the key's preference list.
         key = _require_str(msg, "key")
-        values = self.storage.get(key)
+        replicas = self.ring.preference_list(key, self.config.N)
+        ok, _ = await self._quorum(replicas, {"type": P.REPLICA_GET, "key": key}, self.config.R)
+        acks = len(ok)
+        if acks < self.config.R:
+            return P.error_response(msg.get("id"), P.QUORUM_NOT_MET, f"{acks}/{self.config.R} read responses", acks=acks, replicas=replicas)
+        values = _merge_versions(resp["values"] for resp in ok.values())
         if not values:
-            return P.error_response(msg.get("id"), P.NOT_FOUND, acks=1)
-        return P.ok_response(msg.get("id"), values=[v.to_dict() for v in values], acks=1)
+            return P.error_response(msg.get("id"), P.NOT_FOUND, acks=acks, replicas=replicas)
+        return P.ok_response(msg.get("id"), values=values, acks=acks, replicas=replicas)
 
     async def _handle_put(self, msg: P.Message) -> P.Message:
-        # Milestone 1: write to local storage. Milestone 2 replaces this with a
-        # quorum write across the key's preference list.
         key = _require_str(msg, "key")
         value = msg.get("value")
         if not isinstance(value, str):
             raise BadRequest("'value' must be a string")
-        item = Versioned(value=value, version=self._new_version())
-        self.storage.put(key, item)
-        return P.ok_response(msg.get("id"), version=item.version, acks=1)
+        version = self._new_version()
+        replicas = self.ring.preference_list(key, self.config.N)
+        replica_msg = {"type": P.REPLICA_PUT, "key": key, "value": value, "version": version}
+        ok, _ = await self._quorum(replicas, replica_msg, self.config.W)
+        acks = len(ok)
+        if acks < self.config.W:
+            return P.error_response(msg.get("id"), P.QUORUM_NOT_MET, f"{acks}/{self.config.W} write acks", acks=acks, replicas=replicas)
+        return P.ok_response(msg.get("id"), version=version, acks=acks, replicas=replicas)
 
     async def _handle_replica_get(self, msg: P.Message) -> P.Message:
         key = _require_str(msg, "key")
@@ -164,6 +199,40 @@ class Node:
     def _new_version(self) -> dict[str, Any]:
         # Placeholder until vector clocks: (coordinator, per-coordinator counter).
         return {"node": self.node_id, "counter": next(self._version_counter)}
+
+    # ------------------------------------------------------------------ quorum
+
+    async def _quorum(
+        self, replicas: list[str], msg: P.Message, need: int
+    ) -> tuple[dict[str, P.Message], dict[str, P.Message]]:
+        """Send ``msg`` to every replica and return as soon as the outcome is known.
+
+        Returns (successes, failures) keyed by node id. Stops waiting once
+        ``need`` replicas succeed, or once so many have failed that ``need`` is
+        unreachable. Every replica request is bounded by rpc_timeout, so this
+        always finishes. Requests still in flight are left to complete in the
+        background.
+        """
+        pending = {asyncio.create_task(self._send_to_replica(r, msg)) for r in replicas}
+        ok: dict[str, P.Message] = {}
+        failed: dict[str, P.Message] = {}
+        try:
+            while pending and len(ok) < need and len(failed) <= len(replicas) - need:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    replica, resp = task.result()
+                    (ok if resp.get("ok") else failed)[replica] = resp
+        finally:
+            for task in pending:
+                self._background.add(task)
+                task.add_done_callback(self._background.discard)
+        return ok, failed
+
+    async def _send_to_replica(self, replica: str, msg: P.Message) -> tuple[str, P.Message]:
+        if replica == self.node_id:
+            # Local replica: handled in-process, no network hop.
+            return replica, await self.handle({**msg, "id": f"{self.node_id}-local"})
+        return replica, await self.rpc(replica, msg)
 
     # --------------------------------------------------------------------- rpc
 

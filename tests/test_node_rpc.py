@@ -204,7 +204,7 @@ async def test_client_reconnects_after_server_restart():
 
 
 async def test_request_deadline():
-    cfg = make_config(1, N=1, request_timeout_ms=100)
+    cfg = make_config(1, N=1, rpc_timeout_ms=50, request_timeout_ms=100)
     n1 = Node("n1", cfg)
 
     async def slow(msg):

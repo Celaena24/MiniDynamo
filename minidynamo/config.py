@@ -52,6 +52,10 @@ class ClusterConfig:
         for name in ("connect_timeout_ms", "rpc_timeout_ms", "request_timeout_ms"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be positive")
+        if self.rpc_timeout_ms >= self.request_timeout_ms:
+            # The coordinator must hear back (or time out) from replicas before
+            # its own request deadline, or it can never report QUORUM_NOT_MET.
+            raise ValueError("rpc_timeout_ms must be less than request_timeout_ms")
 
     # Timeouts in seconds, for asyncio.
     @property

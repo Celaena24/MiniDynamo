@@ -9,6 +9,7 @@ Programmatic use (tests, load generator, failure controller):
 CLI (runs in the foreground until Ctrl-C):
 
     python -m minidynamo.cluster --config configs/cluster5.json [--log-dir logs]
+    python -m minidynamo.cluster --config configs/cluster5.json --nrw 3,1,3 --vnodes 128
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import IO, Any
@@ -34,9 +36,22 @@ class ClusterError(RuntimeError):
 
 
 class Cluster:
-    def __init__(self, config_path: str | Path, log_dir: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        config_path: str | Path,
+        log_dir: str | Path | None = None,
+        overrides: dict[str, Any] | None = None,
+    ) -> None:
+        """``overrides`` replaces config fields (e.g. {"R": 1, "W": 3}) for every node."""
         self.config_path = Path(config_path).resolve()
         self.config = ClusterConfig.from_file(self.config_path)
+        self._tmpdir: tempfile.TemporaryDirectory[str] | None = None
+        if overrides:
+            # Nodes read their config from a file, so write the merged config out.
+            self.config = self.config.with_overrides(**overrides)
+            self._tmpdir = tempfile.TemporaryDirectory(prefix="minidynamo-")
+            self.config_path = Path(self._tmpdir.name) / "cluster.json"
+            self.config.to_file(self.config_path)
         self.log_dir = Path(log_dir) if log_dir else None
         self.procs: dict[str, subprocess.Popen[bytes]] = {}
         self._logs: dict[str, IO[bytes]] = {}
@@ -117,6 +132,9 @@ class Cluster:
         for f in self._logs.values():
             f.close()
         self._logs.clear()
+        if self._tmpdir is not None:
+            self._tmpdir.cleanup()
+            self._tmpdir = None
 
     def is_alive(self, node_id: str) -> bool:
         proc = self.procs.get(node_id)
@@ -142,9 +160,18 @@ async def _amain(args: argparse.Namespace) -> None:
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
-    async with Cluster(args.config, log_dir=args.log_dir) as cluster:
-        nodes = ", ".join(f"{n.id}@{n.host}:{n.port}" for n in cluster.config.nodes)
-        print(f"cluster ready: {nodes}  (Ctrl-C to stop)", flush=True)
+    overrides: dict[str, Any] = {}
+    if args.nrw:
+        try:
+            overrides["N"], overrides["R"], overrides["W"] = (int(x) for x in args.nrw.split(","))
+        except ValueError:
+            raise SystemExit("--nrw must look like 3,2,2") from None
+    if args.vnodes:
+        overrides["vnodes"] = args.vnodes
+    async with Cluster(args.config, log_dir=args.log_dir, overrides=overrides) as cluster:
+        cfg = cluster.config
+        nodes = ", ".join(f"{n.id}@{n.host}:{n.port}" for n in cfg.nodes)
+        print(f"cluster ready (N={cfg.N}, R={cfg.R}, W={cfg.W}, vnodes={cfg.vnodes}): {nodes}  (Ctrl-C to stop)", flush=True)
         await stop.wait()
     print("cluster stopped", flush=True)
 
@@ -153,6 +180,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run a local MiniDynamo cluster")
     parser.add_argument("--config", required=True)
     parser.add_argument("--log-dir", default=None, help="write each node's output to <dir>/<id>.log")
+    parser.add_argument("--nrw", default=None, help="override N,R,W, e.g. 3,1,3")
+    parser.add_argument("--vnodes", type=int, default=None, help="override virtual nodes per node")
     asyncio.run(_amain(parser.parse_args()))
 
 
