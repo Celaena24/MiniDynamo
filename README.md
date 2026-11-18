@@ -32,6 +32,27 @@ In another terminal:
 .venv/bin/python -m minidynamo.client --config configs/cluster5.json --node n1 get mykey
 ```
 
+## Load generator
+
+YCSB Workload A (50% read / 50% update) or B (95% / 5%), over 10,000 keys with 1 KB values,
+Zipfian (θ = 0.99) or uniform key popularity, closed-loop concurrent clients, fixed seeds.
+
+Start a cluster with the given quorum, run, and tear it down:
+
+```bash
+.venv/bin/python -m loadgen.run --config configs/cluster5.json --start-cluster --nrw 3,2,2 \
+    --workload A --dist zipf --clients 16 --ops 20000 --seed 1
+```
+
+Or `--duration 30 --warmup 5` for a timed run. Without `--start-cluster` it uses an already
+running cluster. Output goes to `results/<run_id>.csv` (one row per request) plus
+`results/<run_id>.meta.json` (parameters, cluster settings, git commit, p50/p99 summary).
+
+CSV columns: `run_id, client_id, seq, phase, op, key, coordinator, start_ms, end_ms, latency_ms,
+ok, error, n, r, w, acks, num_versions, write_ids`. Every PUT value begins with a unique write id
+(`c<client>-<seq>`, or `load-<i>` from the initial load), and GET rows list the write ids they
+got back, so stale reads can be computed from the CSV.
+
 ## Tests
 
 ```bash
@@ -49,3 +70,5 @@ In another terminal:
 | `minidynamo/node.py` | Node server, quorum coordinator, replica handlers, node-to-node `rpc()` with timeouts |
 | `minidynamo/client.py` | Async client + CLI |
 | `minidynamo/cluster.py` | Start/stop/kill node subprocesses |
+| `loadgen/workload.py` | Zipfian/uniform key samplers, YCSB A/B op streams, 1 KB values |
+| `loadgen/run.py` | Concurrent closed-loop runner, CSV + metadata output |

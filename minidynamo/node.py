@@ -155,7 +155,8 @@ class Node:
     # ---------------------------------------------------------------- handlers
 
     async def _handle_ping(self, msg: P.Message) -> P.Message:
-        return P.ok_response(msg.get("id"), node=self.node_id)
+        c = self.config
+        return P.ok_response(msg.get("id"), node=self.node_id, N=c.N, R=c.R, W=c.W, vnodes=c.vnodes)
 
     async def _handle_get(self, msg: P.Message) -> P.Message:
         key = _require_str(msg, "key")
