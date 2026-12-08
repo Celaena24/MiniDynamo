@@ -1,0 +1,57 @@
+[
+  {
+    "scheme": "hash_mod_n",
+    "vnodes": 0,
+    "num_keys": 10000,
+    "primary_keys_moved": 8275,
+    "primary_fraction_moved": 0.8275,
+    "ideal_primary_fraction": 0.8333,
+    "replica_assignments_changed": 14839,
+    "replica_fraction_changed": 0.4946,
+    "only_moves_to_n6": false
+  },
+  {
+    "scheme": "consistent_hashing_v1",
+    "vnodes": 1,
+    "num_keys": 10000,
+    "primary_keys_moved": 1062,
+    "primary_fraction_moved": 0.1062,
+    "ideal_primary_fraction": 0.1667,
+    "replica_assignments_changed": 6885,
+    "replica_fraction_changed": 0.2295,
+    "only_moves_to_n6": true
+  },
+  {
+    "scheme": "consistent_hashing_v16",
+    "vnodes": 16,
+    "num_keys": 10000,
+    "primary_keys_moved": 1394,
+    "primary_fraction_moved": 0.1394,
+    "ideal_primary_fraction": 0.1667,
+    "replica_assignments_changed": 5883,
+    "replica_fraction_changed": 0.1961,
+    "only_moves_to_n6": true
+  },
+  {
+    "scheme": "consistent_hashing_v64",
+    "vnodes": 64,
+    "num_keys": 10000,
+    "primary_keys_moved": 1861,
+    "primary_fraction_moved": 0.1861,
+    "ideal_primary_fraction": 0.1667,
+    "replica_assignments_changed": 5174,
+    "replica_fraction_changed": 0.1725,
+    "only_moves_to_n6": true
+  },
+  {
+    "scheme": "consistent_hashing_v128",
+    "vnodes": 128,
+    "num_keys": 10000,
+    "primary_keys_moved": 1539,
+    "primary_fraction_moved": 0.1539,
+    "ideal_primary_fraction": 0.1667,
+    "replica_assignments_changed": 5110,
+    "replica_fraction_changed": 0.1703,
+    "only_moves_to_n6": true
+  }
+]

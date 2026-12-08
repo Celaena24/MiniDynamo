@@ -18,6 +18,8 @@ MAX_FRAME_BYTES = 16 * 1024 * 1024
 GET = "GET"
 PUT = "PUT"
 PING = "PING"
+# Control message types (handled by the node for fault injection).
+FAULT = "FAULT"
 # Internal node-to-node message types (handled by the replica path).
 REPLICA_GET = "REPLICA_GET"
 REPLICA_PUT = "REPLICA_PUT"

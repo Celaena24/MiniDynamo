@@ -247,10 +247,10 @@ async def test_r1_can_read_stale_value():
         assert [v["value"] for v in r["values"]] == ["old"]
 
 
-async def test_overlapping_quorum_returns_both_versions_without_vector_clocks():
-    # R + W > N guarantees the newest write is among the responses. Until
-    # vector clocks exist, the coordinator can't order versions, so it returns
-    # every distinct one and the client sees both.
+async def test_overlapping_quorum_prunes_dominated_version_with_vector_clocks():
+    # R + W > N guarantees the newest write is among the responses. With vector
+    # clocks, sequential writes through the coordinator produce a dominating
+    # version that prunes the stale replica's older version on read.
     async with cluster(3, 3, 1) as (cfg, nodes):
         replicas, outsider = roles(nodes)
         assert (await put(cfg, outsider, KEY, "old"))["ok"]
@@ -260,4 +260,20 @@ async def test_overlapping_quorum_returns_both_versions_without_vector_clocks():
         nodes[outsider].blocked.clear()
         other = next(n for n in nodes if n not in replicas and n != outsider)
         r = await get(cfg, other, KEY)
-        assert sorted(v["value"] for v in r["values"]) == ["new", "old"]
+        assert [v["value"] for v in r["values"]] == ["new"]
+
+
+async def test_concurrent_writes_return_both_siblings():
+    # Two coordinators partitioned from different replicas write concurrently
+    # from the same causal base, producing concurrent vector clocks (siblings).
+    async with cluster(3, 3, 1) as (cfg, nodes):
+        replicas, outsider = roles(nodes)
+        other = next(n for n in nodes if n not in replicas and n != outsider)
+        nodes[outsider].blocked.update(replicas[1:])
+        nodes[other].blocked.update([replicas[0], replicas[2]])
+        assert (await put(cfg, outsider, KEY, "branch-a"))["ok"]
+        assert (await put(cfg, other, KEY, "branch-b"))["ok"]
+        nodes[outsider].blocked.clear()
+        nodes[other].blocked.clear()
+        r = await get(cfg, outsider, KEY)
+        assert sorted(v["value"] for v in r["values"]) == ["branch-a", "branch-b"]

@@ -91,6 +91,31 @@ class Client:
     async def ping(self) -> P.Message:
         return await self.request({"type": P.PING})
 
+    async def fault(
+        self,
+        *,
+        delays: dict[str, float] | None = None,
+        block: list[str] | None = None,
+        unblock: list[str] | None = None,
+        clear: bool = False,
+        snapshot_save: bool = False,
+        snapshot_restore: bool = False,
+    ) -> P.Message:
+        msg: P.Message = {"type": P.FAULT}
+        if delays is not None:
+            msg["delays"] = delays
+        if block is not None:
+            msg["block"] = block
+        if unblock is not None:
+            msg["unblock"] = unblock
+        if clear:
+            msg["clear"] = True
+        if snapshot_save:
+            msg["snapshot_save"] = True
+        if snapshot_restore:
+            msg["snapshot_restore"] = True
+        return await self.request(msg)
+
 
 async def _amain(args: argparse.Namespace) -> int:
     config = ClusterConfig.from_file(args.config)
@@ -100,7 +125,8 @@ async def _amain(args: argparse.Namespace) -> int:
         elif args.op == "get":
             resp = await client.get(args.key)
         else:
-            resp = await client.put(args.key, args.value)
+            ctx = json.loads(args.context) if args.context else None
+            resp = await client.put(args.key, args.value, context=ctx)
     print(json.dumps(resp, indent=2))
     return 0 if resp.get("ok") else 1
 
@@ -116,6 +142,7 @@ def main() -> None:
     p = sub.add_parser("put")
     p.add_argument("key")
     p.add_argument("value")
+    p.add_argument("--context", default=None, help="optional JSON vector clock context")
     raise SystemExit(asyncio.run(_amain(parser.parse_args())))
 
 

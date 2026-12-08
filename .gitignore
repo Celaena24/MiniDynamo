@@ -9,10 +9,9 @@ venv/
 .pytest_cache/
 *.egg-info/
 
-# Experiment outputs
-results/
-*.csv
-*.png
+# Raw per-request experiment logs (keep summary CSV/JSON and plots/ tracked)
+results/runs/
+results/logs/
 
 # OS / editor
 .DS_Store

@@ -22,6 +22,7 @@ import datetime as dt
 import json
 import subprocess
 import time
+from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -32,7 +33,9 @@ from minidynamo import protocol as P
 from minidynamo.client import Client
 from minidynamo.cluster import Cluster
 from minidynamo.config import ClusterConfig
+from minidynamo.storage import VectorClock, vc_merge
 
+from .analyze import analyze_staleness
 from .workload import (
     DEFAULT_THETA,
     DISTRIBUTIONS,
@@ -84,6 +87,7 @@ class RunSpec:
     theta: float = DEFAULT_THETA
     coordinator: str = "random"  # "random" or "round-robin"
     load: bool = True  # PUT every key once before the run
+    serialize_key_writes: bool = True  # serialize PUTs per key for exact stale-read tracking
     run_id: str | None = None
 
     def validate(self) -> None:
@@ -137,7 +141,7 @@ def split_evenly(total: int, parts: int) -> list[int]:
     return [base + (1 if i < extra else 0) for i in range(parts)]
 
 
-def summarize(rows: list[dict[str, Any]], measured_seconds: float) -> dict[str, Any]:
+def summarize(rows: list[dict[str, Any]], measured_seconds: float, *, assumed_loaded: bool = True) -> dict[str, Any]:
     measured = [r for r in rows if r["phase"] == "measure"]
     summary: dict[str, Any] = {"requests": len(measured)}
     if not measured:
@@ -146,7 +150,7 @@ def summarize(rows: list[dict[str, Any]], measured_seconds: float) -> dict[str, 
     # served (successful) request for availability; it is reported separately.
     ok = [r for r in measured if r["ok"] or r["error"] == P.NOT_FOUND]
     summary["success_rate"] = len(ok) / len(measured)
-    summary["throughput_ops_s"] = len(ok) / measured_seconds if measured_seconds > 0 else None
+    summary["throughput_ops_s"] = round(len(ok) / measured_seconds, 2) if measured_seconds > 0 else None
     summary["not_found"] = sum(r["error"] == P.NOT_FOUND for r in measured)
     errors: dict[str, int] = {}
     for r in measured:
@@ -158,13 +162,16 @@ def summarize(rows: list[dict[str, Any]], measured_seconds: float) -> dict[str, 
         if len(lat):
             summary[f"{op.lower()}_p50_ms"] = round(float(np.percentile(lat, 50)), 3)
             summary[f"{op.lower()}_p99_ms"] = round(float(np.percentile(lat, 99)), 3)
+    summary.update(analyze_staleness(rows, phase="measure", assumed_loaded=assumed_loaded))
     return summary
 
 
 # --------------------------------------------------------------- load phase
 
 
-async def load_keys(config: ClusterConfig, spec: RunSpec) -> dict[str, int]:
+async def load_keys(
+    config: ClusterConfig, spec: RunSpec, key_contexts: dict[str, VectorClock] | None = None
+) -> dict[str, int]:
     """PUT every key once so reads during the run find data."""
     node_ids = config.node_ids
     counts = {"ok": 0, "failed": 0}
@@ -176,8 +183,14 @@ async def load_keys(config: ClusterConfig, spec: RunSpec) -> dict[str, int]:
             for j, i in enumerate(indices):
                 node = node_ids[(worker + j) % len(node_ids)]
                 c = clients.get(node) or clients.setdefault(node, Client.for_node(config, node, name=f"load{worker}"))
-                resp = await c.put(key_name(i), make_value(f"load-{i}", spec.value_size, rng))
-                counts["ok" if resp.get("ok") else "failed"] += 1
+                k = key_name(i)
+                resp = await c.put(k, make_value(f"load-{i}", spec.value_size, rng))
+                if resp.get("ok"):
+                    counts["ok"] += 1
+                    if key_contexts is not None and isinstance(resp.get("version"), dict):
+                        key_contexts[k] = resp["version"]
+                else:
+                    counts["failed"] += 1
         finally:
             for c in clients.values():
                 await c.close()
@@ -192,7 +205,12 @@ async def load_keys(config: ClusterConfig, spec: RunSpec) -> dict[str, int]:
 # ------------------------------------------------------------- measured run
 
 
-async def run_load(config: ClusterConfig, spec: RunSpec) -> RunResult:
+async def run_load(
+    config: ClusterConfig,
+    spec: RunSpec,
+    *,
+    initial_contexts: dict[str, VectorClock] | None = None,
+) -> RunResult:
     spec.validate()
     settings = await cluster_settings(config)
     run_id = spec.run_id or (
@@ -200,7 +218,10 @@ async def run_load(config: ClusterConfig, spec: RunSpec) -> RunResult:
     )
     started_at = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
 
-    load_counts = await load_keys(config, spec) if spec.load else None
+    key_contexts: dict[str, VectorClock] = dict(initial_contexts) if initial_contexts else {}
+    load_counts = await load_keys(config, spec, key_contexts) if spec.load else None
+    assumed_loaded = spec.load or bool(initial_contexts)
+    key_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     keys = make_key_dist(spec.dist, spec.num_keys, spec.seed, spec.theta)
     node_ids = config.node_ids
@@ -225,12 +246,22 @@ async def run_load(config: ClusterConfig, spec: RunSpec) -> RunResult:
                     node = node_ids[(idx + seq) % len(node_ids)]
                 c = clients.get(node) or clients.setdefault(node, Client.for_node(config, node, name=f"c{idx}"))
 
-                start = time.perf_counter()
                 if op.kind == "GET":
+                    start = time.perf_counter()
                     resp = await c.get(op.key)
+                    end = time.perf_counter()
+                elif spec.serialize_key_writes:
+                    async with key_locks[op.key]:
+                        ctx = key_contexts.get(op.key)
+                        start = time.perf_counter()
+                        resp = await c.put(op.key, op.value, context=ctx)  # type: ignore[arg-type]
+                        end = time.perf_counter()
+                        if resp.get("ok") and isinstance(resp.get("version"), dict):
+                            key_contexts[op.key] = vc_merge([key_contexts.get(op.key, {}), resp["version"]])
                 else:
+                    start = time.perf_counter()
                     resp = await c.put(op.key, op.value)  # type: ignore[arg-type]
-                end = time.perf_counter()
+                    end = time.perf_counter()
 
                 values = resp.get("values") or []
                 if op.kind == "PUT":
@@ -278,7 +309,7 @@ async def run_load(config: ClusterConfig, spec: RunSpec) -> RunResult:
         "started_at": started_at,
         "elapsed_s": round(elapsed, 3),
         "load_phase": load_counts,
-        "summary": summarize(rows, max(0.0, elapsed - spec.warmup)),
+        "summary": summarize(rows, max(0.0, elapsed - spec.warmup), assumed_loaded=assumed_loaded),
     }
     return RunResult(rows=rows, meta=meta)
 
@@ -323,6 +354,7 @@ async def _amain(args: argparse.Namespace) -> None:
         theta=args.theta,
         coordinator=args.coordinator,
         load=not args.skip_load,
+        serialize_key_writes=not args.no_serialize_writes,
         run_id=args.run_id,
     )
     overrides = dict(args.nrw or {})
@@ -359,6 +391,7 @@ def main() -> None:
     p.add_argument("--theta", type=float, default=DEFAULT_THETA, help="Zipfian constant")
     p.add_argument("--coordinator", choices=["random", "round-robin"], default="random")
     p.add_argument("--skip-load", action="store_true", help="don't PUT every key before the run")
+    p.add_argument("--no-serialize-writes", action="store_true", help="disable per-key write lock")
     p.add_argument("--run-id", default=None)
     p.add_argument("--out", default=None, help="CSV path (default results/<run_id>.csv)")
     p.add_argument("--start-cluster", action="store_true", help="launch the cluster for this run")

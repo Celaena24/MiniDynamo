@@ -3,7 +3,7 @@ name = "minidynamo"
 version = "0.1.0"
 description = "A replicated key-value store inspired by Amazon's Dynamo"
 requires-python = ">=3.11"
-dependencies = ["numpy>=2.0"]
+dependencies = ["numpy>=2.0", "matplotlib>=3.8"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "pytest-asyncio>=1.0"]

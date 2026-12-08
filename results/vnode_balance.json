@@ -1,0 +1,213 @@
+{
+  "summary": [
+    {
+      "vnodes": 1,
+      "num_keys": 10000,
+      "ring_share_stdev": 0.0819,
+      "ring_share_min": 0.0862,
+      "ring_share_max": 0.3248,
+      "primary_key_stdev": 0.0839,
+      "primary_key_cv": 0.4195,
+      "primary_keys_min": 842,
+      "primary_keys_max": 3295,
+      "replica_key_stdev": 0.0442,
+      "uniform_req_cv": 0.4179,
+      "zipf_req_cv": 0.5479
+    },
+    {
+      "vnodes": 16,
+      "num_keys": 10000,
+      "ring_share_stdev": 0.0346,
+      "ring_share_min": 0.1574,
+      "ring_share_max": 0.2423,
+      "primary_key_stdev": 0.0346,
+      "primary_key_cv": 0.1728,
+      "primary_keys_min": 1558,
+      "primary_keys_max": 2428,
+      "replica_key_stdev": 0.0322,
+      "uniform_req_cv": 0.1736,
+      "zipf_req_cv": 0.2481
+    },
+    {
+      "vnodes": 64,
+      "num_keys": 10000,
+      "ring_share_stdev": 0.0181,
+      "ring_share_min": 0.1708,
+      "ring_share_max": 0.2219,
+      "primary_key_stdev": 0.0206,
+      "primary_key_cv": 0.1031,
+      "primary_keys_min": 1661,
+      "primary_keys_max": 2279,
+      "replica_key_stdev": 0.0111,
+      "uniform_req_cv": 0.1067,
+      "zipf_req_cv": 0.2649
+    }
+  ],
+  "per_node": [
+    {
+      "vnodes": 1,
+      "node": "n1",
+      "ring_share": 0.1743,
+      "primary_keys": 1699,
+      "primary_share": 0.1699,
+      "replica_keys": 4177,
+      "replica_share": 0.1392,
+      "uniform_req_share": 0.1707,
+      "zipf_req_share": 0.1685
+    },
+    {
+      "vnodes": 1,
+      "node": "n2",
+      "ring_share": 0.3248,
+      "primary_keys": 3295,
+      "primary_share": 0.3295,
+      "replica_keys": 5836,
+      "replica_share": 0.1945,
+      "uniform_req_share": 0.3304,
+      "zipf_req_share": 0.3807
+    },
+    {
+      "vnodes": 1,
+      "node": "n3",
+      "ring_share": 0.0862,
+      "primary_keys": 842,
+      "primary_share": 0.0842,
+      "replica_keys": 5006,
+      "replica_share": 0.1669,
+      "uniform_req_share": 0.085,
+      "zipf_req_share": 0.0794
+    },
+    {
+      "vnodes": 1,
+      "node": "n4",
+      "ring_share": 0.1612,
+      "primary_keys": 1636,
+      "primary_share": 0.1636,
+      "replica_keys": 7459,
+      "replica_share": 0.2486,
+      "uniform_req_share": 0.1637,
+      "zipf_req_share": 0.1312
+    },
+    {
+      "vnodes": 1,
+      "node": "n5",
+      "ring_share": 0.2536,
+      "primary_keys": 2528,
+      "primary_share": 0.2528,
+      "replica_keys": 7522,
+      "replica_share": 0.2507,
+      "uniform_req_share": 0.2502,
+      "zipf_req_share": 0.2403
+    },
+    {
+      "vnodes": 16,
+      "node": "n1",
+      "ring_share": 0.2423,
+      "primary_keys": 2428,
+      "primary_share": 0.2428,
+      "replica_keys": 6163,
+      "replica_share": 0.2054,
+      "uniform_req_share": 0.2424,
+      "zipf_req_share": 0.1932
+    },
+    {
+      "vnodes": 16,
+      "node": "n2",
+      "ring_share": 0.2356,
+      "primary_keys": 2346,
+      "primary_share": 0.2346,
+      "replica_keys": 6260,
+      "replica_share": 0.2087,
+      "uniform_req_share": 0.2353,
+      "zipf_req_share": 0.2627
+    },
+    {
+      "vnodes": 16,
+      "node": "n3",
+      "ring_share": 0.1979,
+      "primary_keys": 1982,
+      "primary_share": 0.1982,
+      "replica_keys": 7489,
+      "replica_share": 0.2496,
+      "uniform_req_share": 0.1985,
+      "zipf_req_share": 0.2115
+    },
+    {
+      "vnodes": 16,
+      "node": "n4",
+      "ring_share": 0.1669,
+      "primary_keys": 1686,
+      "primary_share": 0.1686,
+      "replica_keys": 4530,
+      "replica_share": 0.151,
+      "uniform_req_share": 0.1677,
+      "zipf_req_share": 0.1739
+    },
+    {
+      "vnodes": 16,
+      "node": "n5",
+      "ring_share": 0.1574,
+      "primary_keys": 1558,
+      "primary_share": 0.1558,
+      "replica_keys": 5558,
+      "replica_share": 0.1853,
+      "uniform_req_share": 0.156,
+      "zipf_req_share": 0.1587
+    },
+    {
+      "vnodes": 64,
+      "node": "n1",
+      "ring_share": 0.1708,
+      "primary_keys": 1661,
+      "primary_share": 0.1661,
+      "replica_keys": 5576,
+      "replica_share": 0.1859,
+      "uniform_req_share": 0.1645,
+      "zipf_req_share": 0.154
+    },
+    {
+      "vnodes": 64,
+      "node": "n2",
+      "ring_share": 0.1885,
+      "primary_keys": 1909,
+      "primary_share": 0.1909,
+      "replica_keys": 6100,
+      "replica_share": 0.2033,
+      "uniform_req_share": 0.1918,
+      "zipf_req_share": 0.2024
+    },
+    {
+      "vnodes": 64,
+      "node": "n3",
+      "ring_share": 0.2085,
+      "primary_keys": 2070,
+      "primary_share": 0.207,
+      "replica_keys": 5853,
+      "replica_share": 0.1951,
+      "uniform_req_share": 0.2063,
+      "zipf_req_share": 0.2176
+    },
+    {
+      "vnodes": 64,
+      "node": "n4",
+      "ring_share": 0.2219,
+      "primary_keys": 2279,
+      "primary_share": 0.2279,
+      "replica_keys": 5895,
+      "replica_share": 0.1965,
+      "uniform_req_share": 0.2289,
+      "zipf_req_share": 0.2529
+    },
+    {
+      "vnodes": 64,
+      "node": "n5",
+      "ring_share": 0.2103,
+      "primary_keys": 2081,
+      "primary_share": 0.2081,
+      "replica_keys": 6576,
+      "replica_share": 0.2192,
+      "uniform_req_share": 0.2086,
+      "zipf_req_share": 0.1732
+    }
+  ]
+}

@@ -23,7 +23,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, Iterable
 
 from .client import Client
 from .config import ClusterConfig
@@ -153,6 +153,80 @@ class Cluster:
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
+
+    # ------------------------------------------------------- failure injection
+
+    async def set_delay(self, src: str, dst: str, delay_ms: float) -> None:
+        """Set outgoing RPC delay (in milliseconds) from ``src`` to ``dst``."""
+        self.config.node(src)
+        self.config.node(dst)
+        if not self.is_alive(src):
+            return
+        async with Client.for_node(self.config, src) as c:
+            resp = await c.fault(delays={dst: delay_ms / 1000.0})
+            if not resp.get("ok"):
+                raise ClusterError(f"failed to set delay on {src}: {resp}")
+
+    async def delay_node(self, node_id: str, delay_ms: float) -> None:
+        """Inject bidirectional RPC delay (in ms) between ``node_id`` and all peers."""
+        self.config.node(node_id)
+        others = [n for n in self.config.node_ids if n != node_id]
+        delay_s = delay_ms / 1000.0
+        if self.is_alive(node_id):
+            async with Client.for_node(self.config, node_id) as c:
+                resp = await c.fault(delays={peer: delay_s for peer in others})
+                if not resp.get("ok"):
+                    raise ClusterError(f"failed to set delays on {node_id}: {resp}")
+        for peer in others:
+            if self.is_alive(peer):
+                async with Client.for_node(self.config, peer) as c:
+                    resp = await c.fault(delays={node_id: delay_s})
+                    if not resp.get("ok"):
+                        raise ClusterError(f"failed to set delay on {peer}: {resp}")
+
+    async def partition(self, group_a: Iterable[str], group_b: Iterable[str]) -> None:
+        """Create a bidirectional network partition between ``group_a`` and ``group_b``."""
+        a = [str(x) for x in group_a]
+        b = [str(x) for x in group_b]
+        for nid in a + b:
+            self.config.node(nid)
+        if set(a) & set(b):
+            raise ValueError("partition groups must be disjoint")
+        for nid in a:
+            if self.is_alive(nid):
+                async with Client.for_node(self.config, nid) as c:
+                    resp = await c.fault(block=b)
+                    if not resp.get("ok"):
+                        raise ClusterError(f"failed to block {b} on {nid}: {resp}")
+        for nid in b:
+            if self.is_alive(nid):
+                async with Client.for_node(self.config, nid) as c:
+                    resp = await c.fault(block=a)
+                    if not resp.get("ok"):
+                        raise ClusterError(f"failed to block {a} on {nid}: {resp}")
+
+    async def heal(self) -> None:
+        """Clear all injected RPC delays and network partitions on all alive nodes."""
+        for nid in self.config.node_ids:
+            if self.is_alive(nid):
+                async with Client.for_node(self.config, nid) as c:
+                    resp = await c.fault(clear=True)
+                    if not resp.get("ok"):
+                        raise ClusterError(f"failed to clear faults on {nid}: {resp}")
+
+    async def save_snapshot(self) -> None:
+        """Save an in-memory snapshot of storage and vector clocks on all alive nodes."""
+        for nid in self.config.node_ids:
+            if self.is_alive(nid):
+                async with Client.for_node(self.config, nid) as c:
+                    await c.fault(snapshot_save=True)
+
+    async def restore_snapshot(self) -> None:
+        """Restore storage and vector clocks from the last saved snapshot on all alive nodes."""
+        for nid in self.config.node_ids:
+            if self.is_alive(nid):
+                async with Client.for_node(self.config, nid) as c:
+                    await c.fault(snapshot_restore=True)
 
 
 async def _amain(args: argparse.Namespace) -> None:

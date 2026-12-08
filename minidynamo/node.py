@@ -27,7 +27,15 @@ from typing import Any, Awaitable, Callable, Iterable
 from . import protocol as P
 from .config import ClusterConfig
 from .ring import Ring
-from .storage import Storage, Versioned
+from .storage import (
+    Storage,
+    VectorClock,
+    Versioned,
+    prune_versions,
+    vc_from_context,
+    vc_increment,
+    vc_merge,
+)
 
 log = logging.getLogger("minidynamo.node")
 
@@ -47,21 +55,16 @@ def _require_str(msg: P.Message, field: str) -> str:
 
 
 def _merge_versions(replies: Iterable[list[dict[str, Any]]]) -> list[dict[str, Any]]:
-    """Combine versions returned by several replicas, dropping exact duplicates.
+    """Combine versions returned by several replicas, pruning dominated ancestors.
 
-    Without vector clocks we cannot tell whether one version supersedes another,
-    so all distinct versions are returned. Vector clocks will prune dominated
-    versions here and leave only true siblings.
+    Uses vector clock comparison to drop causally dominated versions and keep
+    only maximal concurrent versions (siblings).
     """
-    seen: set[str] = set()
-    merged: list[dict[str, Any]] = []
+    items: list[Versioned] = []
     for values in replies:
         for v in values:
-            ident = json.dumps(v["version"], sort_keys=True)
-            if ident not in seen:
-                seen.add(ident)
-                merged.append(v)
-    return merged
+            items.append(Versioned.from_dict(v))
+    return [v.to_dict() for v in prune_versions(items)]
 
 
 class Node:
@@ -85,11 +88,14 @@ class Node:
         # Replica requests still running after the coordinator already replied.
         self._background: set[asyncio.Task[Any]] = set()
         self._rpc_ids = itertools.count(1)
-        self._version_counter = itertools.count(1)
+        self._clocks: dict[str, VectorClock] = defaultdict(dict)
+        self._snapshot: dict[str, list[Versioned]] = {}
+        self._clock_snapshot: dict[str, VectorClock] = {}
         self._handlers: dict[str, Handler] = {
             P.PING: self._handle_ping,
             P.GET: self._handle_get,
             P.PUT: self._handle_put,
+            P.FAULT: self._handle_fault,
             P.REPLICA_GET: self._handle_replica_get,
             P.REPLICA_PUT: self._handle_replica_put,
         }
@@ -158,6 +164,48 @@ class Node:
         c = self.config
         return P.ok_response(msg.get("id"), node=self.node_id, N=c.N, R=c.R, W=c.W, vnodes=c.vnodes)
 
+    async def _handle_fault(self, msg: P.Message) -> P.Message:
+        if msg.get("clear"):
+            self.delays.clear()
+            self.blocked.clear()
+        delays = msg.get("delays")
+        if delays is not None:
+            if not isinstance(delays, dict):
+                raise BadRequest("'delays' must be a dict mapping peer_id -> seconds")
+            for peer, val in delays.items():
+                if not isinstance(peer, str) or isinstance(val, bool) or not isinstance(val, (int, float)) or val < 0:
+                    raise BadRequest("invalid delay entry")
+                if val == 0:
+                    self.delays.pop(peer, None)
+                else:
+                    self.delays[peer] = float(val)
+        block = msg.get("block")
+        if block is not None:
+            if not isinstance(block, list) or not all(isinstance(p, str) for p in block):
+                raise BadRequest("'block' must be a list of peer ids")
+            for peer in block:
+                self.blocked.add(peer)
+                for _, w in self._pool.pop(peer, ()):
+                    w.close()
+        unblock = msg.get("unblock")
+        if unblock is not None:
+            if not isinstance(unblock, list) or not all(isinstance(p, str) for p in unblock):
+                raise BadRequest("'unblock' must be a list of peer ids")
+            for peer in unblock:
+                self.blocked.discard(peer)
+        if msg.get("snapshot_save"):
+            self._snapshot = {k: list(v) for k, v in self.storage._data.items()}
+            self._clock_snapshot = {k: dict(v) for k, v in self._clocks.items()}
+        if msg.get("snapshot_restore"):
+            self.storage._data = {k: list(v) for k, v in self._snapshot.items()}
+            self._clocks = defaultdict(dict, {k: dict(v) for k, v in self._clock_snapshot.items()})
+        return P.ok_response(
+            msg.get("id"),
+            node=self.node_id,
+            delays=dict(self.delays),
+            blocked=sorted(self.blocked),
+        )
+
     async def _handle_get(self, msg: P.Message) -> P.Message:
         key = _require_str(msg, "key")
         replicas = self.ring.preference_list(key, self.config.N)
@@ -168,14 +216,16 @@ class Node:
         values = _merge_versions(resp["values"] for resp in ok.values())
         if not values:
             return P.error_response(msg.get("id"), P.NOT_FOUND, acks=acks, replicas=replicas)
-        return P.ok_response(msg.get("id"), values=values, acks=acks, replicas=replicas)
+        context = vc_merge(v["version"] for v in values)
+        self._clocks[key] = vc_merge([self._clocks[key], context])
+        return P.ok_response(msg.get("id"), values=values, context=context, acks=acks, replicas=replicas)
 
     async def _handle_put(self, msg: P.Message) -> P.Message:
         key = _require_str(msg, "key")
         value = msg.get("value")
         if not isinstance(value, str):
             raise BadRequest("'value' must be a string")
-        version = self._new_version()
+        version = self._new_version(key, msg.get("context"))
         replicas = self.ring.preference_list(key, self.config.N)
         replica_msg = {"type": P.REPLICA_PUT, "key": key, "value": value, "version": version}
         ok, _ = await self._quorum(replicas, replica_msg, self.config.W)
@@ -195,11 +245,25 @@ class Node:
         except ValueError as e:
             raise BadRequest(str(e)) from e
         self.storage.put(key, item)
+        self._clocks[key] = vc_merge([self._clocks[key], item.version])
         return P.ok_response(msg.get("id"))
 
-    def _new_version(self) -> dict[str, Any]:
-        # Placeholder until vector clocks: (coordinator, per-coordinator counter).
-        return {"node": self.node_id, "counter": next(self._version_counter)}
+    def _new_version(self, key: str, context: Any = None) -> VectorClock:
+        if context is not None:
+            try:
+                base = vc_from_context(context)
+            except ValueError as e:
+                raise BadRequest(str(e)) from e
+            next_counter = max(base.get(self.node_id, 0), self._clocks[key].get(self.node_id, 0)) + 1
+            version = dict(base)
+            version[self.node_id] = next_counter
+            self._clocks[key] = vc_merge([self._clocks[key], version])
+            return version
+
+        base = vc_merge([self._clocks[key], *(v.version for v in self.storage.get(key))])
+        version = vc_increment(base, self.node_id)
+        self._clocks[key] = dict(version)
+        return version
 
     # ------------------------------------------------------------------ quorum
 

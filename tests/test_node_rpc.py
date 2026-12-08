@@ -24,17 +24,18 @@ async def test_put_then_get(nodes):
     async with client_for(nodes["n1"]) as c:
         put = await c.put("user1", "x" * 1024)
         assert put["ok"], put
-        assert put["version"]["node"] == "n1"
+        assert put["version"] == {"n1": 1}
         get = await c.get("user1")
     assert get["ok"]
     assert [v["value"] for v in get["values"]] == ["x" * 1024]
     assert get["values"][0]["version"] == put["version"]
+    assert get["context"] == {"n1": 1}
 
 
 async def test_overwrite_bumps_version(nodes):
     async with client_for(nodes["n1"]) as c:
-        v1 = (await c.put("k", "a"))["version"]["counter"]
-        v2 = (await c.put("k", "b"))["version"]["counter"]
+        v1 = (await c.put("k", "a"))["version"]["n1"]
+        v2 = (await c.put("k", "b"))["version"]["n1"]
         get = await c.get("k")
     assert v2 > v1
     assert [v["value"] for v in get["values"]] == ["b"]
@@ -81,11 +82,11 @@ async def test_concurrent_clients(nodes):
 
 async def test_replica_put_get_via_rpc(nodes):
     n1, n2 = nodes["n1"], nodes["n2"]
-    resp = await n1.rpc("n2", {"type": P.REPLICA_PUT, "key": "k", "value": "v", "version": {"node": "n1", "counter": 1}})
+    resp = await n1.rpc("n2", {"type": P.REPLICA_PUT, "key": "k", "value": "v", "version": {"n1": 1}})
     assert resp["ok"], resp
     assert n2.storage.get("k")[0].value == "v"
     resp = await n1.rpc("n2", {"type": P.REPLICA_GET, "key": "k"})
-    assert resp["values"] == [{"value": "v", "version": {"node": "n1", "counter": 1}}]
+    assert resp["values"] == [{"value": "v", "version": {"n1": 1}}]
     # Missing key on a replica is an empty list, not an error.
     assert (await n1.rpc("n2", {"type": P.REPLICA_GET, "key": "nope"}))["values"] == []
 
