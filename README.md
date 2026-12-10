@@ -143,7 +143,7 @@ Evaluating all three quorum settings under **Normal**, **Node Termination** (`n5
 
 ## Test Cases
 
-Run the automated test suite (**112 test cases** across 9 test modules) with `pytest`:
+Run the automated test suite (**115 test cases** across 13 test modules) with `pytest`:
 
 ```bash
 .venv/bin/pytest -v
@@ -159,6 +159,7 @@ Run the automated test suite (**112 test cases** across 9 test modules) with `py
 | `tests/test_node_rpc.py` | Single-node `PING`/`GET`/`PUT`, malformed request handling, 16-client concurrent workload, `REPLICA_GET`/`REPLICA_PUT` RPCs, TCP connection pooling and reuse, peer timeout (`TIMEOUT`), unreachable peer fast-fail (`UNREACHABLE`), and connection recovery after peer restart. |
 | `tests/test_quorum.py` | Preference-list replica placement, coordinator-as-replica local writes, (3,2,2) tolerance of 1 failure and rejection of 2 failures, (3,1,3) read availability under 1 replica failure, (3,1,1) survival of 2 failures, non-rollback of unconfirmed writes (`QUORUM_NOT_MET`), fast return under W=1 with background replication, stale reads under R=1, W=1, and causal pruning vs. sibling return under overlapping quorums. |
 | `tests/test_cluster.py` & `tests/test_failures.py` | Real 5-node OS subprocess lifecycle (`Cluster`), `SIGKILL` node crash and restart, runtime `--nrw` overrides, subprocess `FAULT` RPC delay injection (`delay_node`), and bidirectional network partition (`partition`) and recovery (`heal`). |
+| `tests/test_restart.py` | Blind `PUT`s coordinated by a restarted node are not lost: a node restarted with `--recovering` (passed automatically by `Cluster.start_node` on restart) recovers the key's vector clock from peer replicas before versioning, so its write is not pruned as dominated by the previous incarnation's writes; recovery is best-effort when peers are down. |
 | `tests/test_loadgen.py`, `tests/test_stale_reads.py` & `tests/test_experiments.py` | Seeded deterministic YCSB A/B operation streams, Zipfian (theta = 0.99) vs. uniform key distributions, 1 KB value framing with embedded `write_id`, CSV + `.meta.json` output, per-key `asyncio.Lock` non-overlapping write serialization, exact separation of fresh reads, confirmed-write stale reads, and timed-out writes, and 6th-node reassignment / vnode balance verification. |
 
 ## Layout

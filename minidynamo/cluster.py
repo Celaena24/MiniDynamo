@@ -55,6 +55,7 @@ class Cluster:
         self.log_dir = Path(log_dir) if log_dir else None
         self.procs: dict[str, subprocess.Popen[bytes]] = {}
         self._logs: dict[str, IO[bytes]] = {}
+        self._started: set[str] = set()
 
     async def __aenter__(self) -> "Cluster":
         try:
@@ -80,8 +81,12 @@ class Cluster:
             self.log_dir.mkdir(parents=True, exist_ok=True)
             out = open(self.log_dir / f"{node_id}.log", "ab")
             self._logs[node_id] = out
+        cmd = [sys.executable, "-m", "minidynamo.node", "--id", node_id, "--config", str(self.config_path)]
+        if node_id in self._started:
+            cmd.append("--recovering")
+        self._started.add(node_id)
         self.procs[node_id] = subprocess.Popen(
-            [sys.executable, "-m", "minidynamo.node", "--id", node_id, "--config", str(self.config_path)],
+            cmd,
             env=env,
             stdout=out,
             stderr=subprocess.STDOUT if out else None,

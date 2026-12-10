@@ -68,12 +68,17 @@ def _merge_versions(replies: Iterable[list[dict[str, Any]]]) -> list[dict[str, A
 
 
 class Node:
-    def __init__(self, node_id: str, config: ClusterConfig, storage: Storage | None = None) -> None:
+    def __init__(
+        self, node_id: str, config: ClusterConfig, storage: Storage | None = None, recovering: bool = False
+    ) -> None:
         self.info = config.node(node_id)
         self.node_id = node_id
         self.config = config
         self.storage = storage or Storage()
         self.ring = Ring(config.node_ids, config.vnodes)
+        # Set when this process replaces an earlier incarnation of the node, whose
+        # vector clock counters other replicas may still hold.
+        self.recovering = recovering
 
         # Failure-injection hooks (driven by the controller later). Both are
         # applied to *outgoing* RPCs from this node.
@@ -225,7 +230,10 @@ class Node:
         value = msg.get("value")
         if not isinstance(value, str):
             raise BadRequest("'value' must be a string")
-        version = self._new_version(key, msg.get("context"))
+        context = msg.get("context")
+        if context is None and self.recovering and key not in self._clocks:
+            await self._recover_clock(key)
+        version = self._new_version(key, context)
         replicas = self.ring.preference_list(key, self.config.N)
         replica_msg = {"type": P.REPLICA_PUT, "key": key, "value": value, "version": version}
         ok, _ = await self._quorum(replicas, replica_msg, self.config.W)
@@ -264,6 +272,19 @@ class Node:
         version = vc_increment(base, self.node_id)
         self._clocks[key] = dict(version)
         return version
+
+    async def _recover_clock(self, key: str) -> None:
+        """Learn the key's current clock from the other replicas (best effort).
+
+        Without this, a restarted node would version a blind PUT from empty state,
+        and replicas would prune it as dominated by the previous incarnation's writes.
+        """
+        peers = [r for r in self.ring.preference_list(key, self.config.N) if r != self.node_id]
+        clocks: list[VectorClock] = []
+        if peers:
+            ok, _ = await self._quorum(peers, {"type": P.REPLICA_GET, "key": key}, len(peers))
+            clocks = [v["version"] for resp in ok.values() for v in resp.get("values", [])]
+        self._clocks[key] = vc_merge([self._clocks[key], *clocks])
 
     # ------------------------------------------------------------------ quorum
 
@@ -370,7 +391,7 @@ class Node:
 
 async def _amain(args: argparse.Namespace) -> None:
     config = ClusterConfig.from_file(args.config)
-    node = Node(args.id, config)
+    node = Node(args.id, config, recovering=args.recovering)
     await node.start()
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -385,6 +406,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run one MiniDynamo node")
     parser.add_argument("--id", required=True, help="node id from the config file")
     parser.add_argument("--config", required=True, help="path to cluster config JSON")
+    parser.add_argument(
+        "--recovering",
+        action="store_true",
+        help="this node is restarting after a crash; recover vector clocks from peers before blind PUTs",
+    )
     parser.add_argument("--log-level", default="INFO")
     args = parser.parse_args()
     logging.basicConfig(level=args.log_level, format=f"%(asctime)s [{args.id}] %(levelname)s %(message)s")
