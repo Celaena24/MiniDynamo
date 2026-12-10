@@ -103,6 +103,21 @@ def test_removing_node_only_moves_its_keys():
             assert smaller.lookup(k) != "n3"
 
 
+def test_remove_then_readd_restores_placement():
+    original = Ring(NODES, 64)
+    ring = Ring(NODES, 64)
+    ring.remove_node("n2")
+    ring.add_node("n2")
+    assert all(ring.preference_list(k, 3) == original.preference_list(k, 3) for k in KEYS[:3000])
+
+
+def test_each_node_places_exactly_vnodes_tokens():
+    ring = Ring(NODES, 16)
+    assert len(ring._tokens) == len(NODES) * 16
+    assert all(ring._owners.count(n) == 16 for n in NODES)
+    assert ring._tokens == sorted(ring._tokens)
+
+
 def test_membership_errors():
     ring = Ring(NODES, 8)
     with pytest.raises(ValueError):

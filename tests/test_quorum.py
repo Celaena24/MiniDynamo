@@ -140,6 +140,37 @@ async def test_r1w3_one_failure_blocks_writes_not_reads():
         assert r["ok"] and r["acks"] >= 1
 
 
+async def test_r3w1_one_failure_blocks_reads_not_writes():
+    async with cluster(3, 3, 1) as (cfg, nodes):
+        replicas, outsider = roles(nodes)
+        assert (await put(cfg, outsider, KEY, "v"))["ok"]
+        await nodes[replicas[0]].stop()
+        assert (await put(cfg, outsider, KEY, "v2"))["ok"]
+        r = await get(cfg, outsider, KEY)
+        assert r["error"] == P.QUORUM_NOT_MET and r["acks"] <= 2
+
+
+async def test_n1_single_replica_failure_blocks_reads_and_writes():
+    async with cluster(1, 1, 1) as (cfg, nodes):
+        replicas, outsider = roles(nodes)
+        assert replicas == [nodes[outsider].ring.lookup(KEY)]
+        assert (await put(cfg, outsider, KEY, "v"))["ok"]
+        await nodes[replicas[0]].stop()
+        assert (await put(cfg, outsider, KEY, "v2"))["error"] == P.QUORUM_NOT_MET
+        assert (await get(cfg, outsider, KEY))["error"] == P.QUORUM_NOT_MET
+
+
+async def test_r2w2_write_visible_from_another_coordinator_with_one_failure():
+    # R + W > N: any read quorum overlaps the write quorum, even with a replica down.
+    async with cluster(3, 2, 2) as (cfg, nodes):
+        replicas, outsider = roles(nodes)
+        other = next(n for n in nodes if n not in replicas and n != outsider)
+        await nodes[replicas[1]].stop()
+        assert (await put(cfg, outsider, KEY, "v"))["ok"]
+        r = await get(cfg, other, KEY)
+        assert r["ok"] and [v["value"] for v in r["values"]] == ["v"]
+
+
 async def test_r1w1_survives_two_failures():
     async with cluster(3, 1, 1) as (cfg, nodes):
         replicas, outsider = roles(nodes)
@@ -178,6 +209,39 @@ async def test_unreachable_replicas_fail_fast():
         t0 = time.monotonic()
         assert (await put(cfg, outsider, KEY, "v"))["error"] == P.QUORUM_NOT_MET
         assert time.monotonic() - t0 < 0.2
+
+
+# ------------------------------------------------- restarted coordinator
+
+
+async def test_restarted_coordinator_blind_put_is_not_lost():
+    # A restarted node starts with empty clocks. Without recovering the key's
+    # clock from peers, its blind PUT would be pruned as dominated.
+    async with cluster(3, 3, 3) as (cfg, nodes):
+        replicas, _ = roles(nodes)
+        coord = replicas[0]
+        for i in range(3):
+            assert (await put(cfg, coord, KEY, f"v{i}"))["ok"]
+        await nodes[coord].stop()
+        nodes[coord] = Node(coord, cfg, recovering=True)
+        await nodes[coord].start()
+        resp = await put(cfg, coord, KEY, "after-restart")
+        assert resp["ok"] and resp["version"][coord] == 4
+        r = await get(cfg, coord, KEY)
+        assert [v["value"] for v in r["values"]] == ["after-restart"]
+
+
+async def test_recovering_coordinator_writes_when_peers_are_down():
+    async with cluster(3, 1, 1, rpc_timeout_ms=150, request_timeout_ms=600) as (cfg, nodes):
+        replicas, _ = roles(nodes)
+        coord = replicas[0]
+        for r in replicas[1:]:
+            await nodes[r].stop()
+        await nodes[coord].stop()
+        nodes[coord] = Node(coord, cfg, recovering=True)
+        await nodes[coord].start()
+        resp = await put(cfg, coord, KEY, "alone")
+        assert resp["ok"] and resp["version"] == {coord: 1}
 
 
 # -------------------------------------------- latency: slow and partitioned

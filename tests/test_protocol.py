@@ -45,6 +45,20 @@ async def test_frame_too_large():
         await P.read_message(reader_with(P.HEADER.pack(P.MAX_FRAME_BYTES + 1)))
 
 
+def test_encode_rejects_oversized_message(monkeypatch):
+    monkeypatch.setattr(P, "MAX_FRAME_BYTES", 64)
+    assert len(P.encode({"v": "x" * 10})) <= P.HEADER.size + 64
+    with pytest.raises(P.FrameTooLargeError):
+        P.encode({"v": "x" * 100})
+
+
+def test_response_helpers_echo_id_and_omit_empty_detail():
+    assert P.ok_response("r-1", node="n1") == {"id": "r-1", "ok": True, "node": "n1"}
+    assert P.error_response("r-2", P.TIMEOUT) == {"id": "r-2", "ok": False, "error": P.TIMEOUT}
+    err = P.error_response("r-3", P.QUORUM_NOT_MET, "1/2 write acks", acks=1)
+    assert err == {"id": "r-3", "ok": False, "error": P.QUORUM_NOT_MET, "detail": "1/2 write acks", "acks": 1}
+
+
 async def test_eof_mid_frame():
     frame = P.encode({"id": 1, "value": "abc"})
     with pytest.raises(asyncio.IncompleteReadError):

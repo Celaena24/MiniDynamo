@@ -73,3 +73,22 @@ async def test_subprocess_rpc_delay_injection(tmp_path):
             elapsed_ms = (time.monotonic() - t0) * 1000
             assert resp["ok"]
             assert elapsed_ms < 80.0
+
+
+async def test_heal_clears_delays_and_partitions_on_every_node(tmp_path):
+    cfg = make_config(5, N=3, R=2, W=2)
+    cfg_path = tmp_path / "cluster.json"
+    cfg.to_file(cfg_path)
+
+    async with Cluster(cfg_path) as cluster:
+        await cluster.delay_node("n5", 30.0)
+        await cluster.partition(["n1", "n2"], ["n3", "n4"])
+        async with Client.for_node(cfg, "n1") as c:
+            state = await c.fault()
+        assert set(state["blocked"]) == {"n3", "n4"} and "n5" in state["delays"]
+
+        await cluster.heal()
+        for nid in cfg.node_ids:
+            async with Client.for_node(cfg, nid) as c:
+                state = await c.fault()
+            assert state["delays"] == {} and state["blocked"] == [], (nid, state)

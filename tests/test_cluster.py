@@ -7,6 +7,13 @@ from conftest import make_config
 from minidynamo import protocol as P
 from minidynamo.client import Client
 from minidynamo.cluster import Cluster
+from minidynamo.ring import Ring
+
+
+def key_where(cfg, pred, n=3):
+    """First key ``k{i}`` whose preference list satisfies ``pred``."""
+    ring = Ring(cfg.node_ids, cfg.vnodes)
+    return next(f"k{i}" for i in range(10_000) if pred(set(ring.preference_list(f"k{i}", n))))
 
 
 async def test_five_node_cluster(tmp_path):
@@ -71,3 +78,65 @@ async def test_cluster_overrides_reach_node_processes(tmp_path):
         tmp_config = cluster.config_path
         assert tmp_config.exists()
     assert not tmp_config.exists()
+
+
+async def test_restarted_node_keeps_new_blind_writes(tmp_path):
+    cfg = make_config(5, N=3, R=3, W=3)
+    path = tmp_path / "cluster.json"
+    cfg.to_file(path)
+    key = key_where(cfg, lambda reps: "n1" in reps)
+
+    async with Cluster(path) as cluster:
+        async with Client.for_node(cfg, "n1") as c:
+            for i in range(3):
+                assert (await c.put(key, f"v{i}"))["ok"]
+
+        cluster.kill("n1")
+        cluster.start_node("n1")
+        await cluster.wait_ready(["n1"])
+
+        async with Client.for_node(cfg, "n1") as c:
+            assert (await c.put(key, "after-restart"))["ok"]
+        for reader in cfg.node_ids:
+            async with Client.for_node(cfg, reader) as c:
+                got = await c.get(key)
+            assert [v["value"] for v in got["values"]] == ["after-restart"], (reader, got)
+
+
+async def test_two_crashed_nodes_only_block_keys_they_both_replicate(tmp_path):
+    cfg = make_config(5, N=3, R=2, W=2)
+    path = tmp_path / "cluster.json"
+    cfg.to_file(path)
+    both_dead = key_where(cfg, lambda reps: {"n4", "n5"} <= reps)
+    none_dead = key_where(cfg, lambda reps: not reps & {"n4", "n5"})
+
+    async with Cluster(path) as cluster:
+        cluster.kill("n4")
+        cluster.kill("n5")
+        async with Client.for_node(cfg, "n1") as c:
+            assert (await c.put(both_dead, "v"))["error"] == P.QUORUM_NOT_MET
+            assert (await c.get(both_dead))["error"] == P.QUORUM_NOT_MET
+            assert (await c.put(none_dead, "v"))["ok"]
+            got = await c.get(none_dead)
+            assert got["ok"] and [v["value"] for v in got["values"]] == ["v"]
+
+
+async def test_graceful_stop_and_restart_serves_quorum_reads(tmp_path):
+    cfg = make_config(5, N=3, R=2, W=2)
+    path = tmp_path / "cluster.json"
+    cfg.to_file(path)
+    key = key_where(cfg, lambda reps: "n2" in reps)
+
+    async with Cluster(path) as cluster:
+        async with Client.for_node(cfg, "n1") as c:
+            assert (await c.put(key, "before-stop"))["ok"]
+
+        cluster.stop("n2")
+        assert not cluster.is_alive("n2")
+        cluster.start_node("n2")
+        await cluster.wait_ready(["n2"])
+
+        async with Client.for_node(cfg, "n2") as c:
+            assert (await c.ping())["node"] == "n2"
+            got = await c.get(key)
+        assert got["ok"] and [v["value"] for v in got["values"]] == ["before-stop"]

@@ -174,6 +174,32 @@ async def test_blocked_peer_times_out(nodes):
     assert (await n1.rpc("n3", {"type": P.PING}))["ok"]
 
 
+async def test_fault_rejects_invalid_entries(nodes):
+    async with client_for(nodes["n1"]) as c:
+        for bad in (
+            {"delays": {"n2": -1}},
+            {"delays": {"n2": True}},
+            {"delays": ["n2"]},
+            {"block": "n2"},
+            {"unblock": [2]},
+        ):
+            resp = await c.request({"type": P.FAULT, **bad})
+            assert resp["error"] == P.BAD_REQUEST, bad
+        assert nodes["n1"].delays == {} and nodes["n1"].blocked == set()
+
+
+async def test_fault_clear_resets_delays_and_blocks(nodes):
+    async with client_for(nodes["n1"]) as c:
+        state = await c.fault(delays={"n2": 0.2, "n3": 0.1}, block=["n3"])
+        assert state["delays"] == {"n2": 0.2, "n3": 0.1} and state["blocked"] == ["n3"]
+        state = await c.fault(delays={"n3": 0}, unblock=["n3"])
+        assert state["delays"] == {"n2": 0.2} and state["blocked"] == []
+        await c.fault(block=["n2"])
+        state = await c.fault(clear=True)
+    assert state["delays"] == {} and state["blocked"] == []
+    assert (await nodes["n1"].rpc("n2", {"type": P.PING}))["ok"]
+
+
 async def test_client_times_out_on_unresponsive_server():
     (port,) = free_ports(1)
     server = await hanging_server(port)

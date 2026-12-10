@@ -47,6 +47,23 @@ def test_invalid_configs(kwargs):
         ClusterConfig(**kwargs)
 
 
+def test_timeouts_convert_ms_to_seconds():
+    cfg = ClusterConfig(nodes=NODES, connect_timeout_ms=150, rpc_timeout_ms=250, request_timeout_ms=750)
+    assert (cfg.connect_timeout, cfg.rpc_timeout, cfg.request_timeout) == (0.15, 0.25, 0.75)
+
+
+def test_rpc_timeout_must_be_below_request_timeout():
+    with pytest.raises(ValueError):
+        ClusterConfig(nodes=NODES, rpc_timeout_ms=1000, request_timeout_ms=1000)
+
+
+def test_unknown_node_id_raises_key_error():
+    cfg = ClusterConfig(nodes=NODES)
+    assert cfg.node("b") == NODES[1]
+    with pytest.raises(KeyError):
+        cfg.node("nX")
+
+
 def test_unknown_key_rejected():
     with pytest.raises(ValueError):
         ClusterConfig.from_dict({"nodes": [{"id": "a", "host": "h", "port": 1}], "N": 1, "R": 1, "W": 1, "typo": 1})

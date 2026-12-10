@@ -16,6 +16,7 @@ from minidynamo.storage import (
     vc_from_context,
     vc_increment,
     vc_merge,
+    vc_normalize,
 )
 
 
@@ -81,6 +82,29 @@ def test_prune_versions_deduplicates_identical_clocks():
     v1 = Versioned("first", {"n1": 1})
     v2 = Versioned("second", {"n1": 1})
     assert prune_versions([v1, v2]) == [v2]
+
+
+def test_vc_normalize_validates_counters_and_drops_zeros():
+    assert vc_normalize({"n1": 0, "n2": 3}) == {"n2": 3}
+    assert vc_normalize({"node": "n1", "counter": 2}) == {"n1": 2}
+    assert vc_compare({}, {"n1": 0}) == "equal"
+    for bad in ({"n1": True}, {"n1": -1}, {"n1": 1.5}, {"": 1}, [("n1", 1)]):
+        with pytest.raises(ValueError):
+            vc_normalize(bad)
+
+
+def test_prune_versions_keeps_three_way_siblings_and_drops_their_ancestor():
+    base = Versioned("base", {"n1": 1})
+    a = Versioned("a", {"n1": 2})
+    b = Versioned("b", {"n1": 1, "n2": 1})
+    c = Versioned("c", {"n1": 1, "n3": 1})
+    assert sorted(v.value for v in prune_versions([base, a, b, c])) == ["a", "b", "c"]
+
+
+def test_vc_from_context_rejects_bad_shapes():
+    for bad in (5, "n1", [1, 2], [{"n1": 1}, "x"], {"n1": -2}):
+        with pytest.raises(ValueError):
+            vc_from_context(bad)
 
 
 async def test_cluster_sibling_detection_and_merged_context_resolution():
